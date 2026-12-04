@@ -1,26 +1,57 @@
-import { Injectable } from '@nestjs/common';
-import { CreatePlayerDto } from './dto/create-player.dto.js';
-import { UpdatePlayerDto } from './dto/update-player.dto.js';
+import { ConflictException, Injectable } from '@nestjs/common';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { PresentDto } from './dto/present.dto.js';
 
 @Injectable()
 export class PlayersService {
-  create(createPlayerDto: CreatePlayerDto) {
-    return 'This action adds a new player';
+  constructor(private readonly prisma: PrismaService) {}
+
+  roll(id: number) {
+    return this.prisma.$transaction(async (tx) => {
+      const player = await tx.player.findUnique({ where: { id } });
+      if (!player || player.coins < 3000) {
+        throw new ConflictException('Nincs elég coin');
+      }
+
+      await tx.player.update({
+        where: { id },
+        data: { coins: { decrement: 3000 } },
+      });
+
+      const types = ['sword', 'bow', 'gun'];
+      const type = types[Math.floor(Math.random() * types.length)];
+      const atk = Math.floor(Math.random() * 91) + 10; // 10-100
+
+      return tx.weapons.create({ data: { type, atk, playerID: id } });
+    });
   }
 
-  findAll() {
-    return `This action returns all players`;
-  }
+  transfer(id: number, dto: PresentDto) {
+    return this.prisma.$transaction(async (tx) => {
+      const player = await tx.player.findUnique({ where: { id } });
+      const cost = dto.amount + 500;
+      if (!player || player.coins < cost) {
+        throw new ConflictException('Nincs elég coin');
+      }
 
-  findOne(id: number) {
-    return `This action returns a #${id} player`;
-  }
+      const sender = await tx.player.update({
+        where: { id },
+        data: { coins: { decrement: cost } },
+      });
 
-  update(id: number, updatePlayerDto: UpdatePlayerDto) {
-    return `This action updates a #${id} player`;
-  }
+      try {
+        await tx.player.update({
+          where: { id: dto.targetId },
+          data: { coins: { increment: dto.amount } },
+        });
+      } catch {
+        throw new ConflictException('A cél játékos nem létezik');
+      }
 
-  remove(id: number) {
-    return `This action removes a #${id} player`;
+      // ha saját magának küld, a friss egyenleget adjuk vissza
+      return dto.targetId === id
+        ? tx.player.findUniqueOrThrow({ where: { id } })
+        : sender;
+    });
   }
 }
